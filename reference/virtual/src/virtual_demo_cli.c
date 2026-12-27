@@ -47,6 +47,7 @@ static const char *outcome_to_str(OutcomeCode o) {
         case OUTCOME_EPISODE_FULL: return "OUTCOME_EPISODE_FULL";
         case OUTCOME_STALE_REF: return "OUTCOME_STALE_REF";
         case OUTCOME_INVALID_DEPENDENCY: return "OUTCOME_INVALID_DEPENDENCY";
+        case OUTCOME_SLOT_FULL: return "OUTCOME_SLOT_FULL";
         default: return "UNKNOWN";
     }
 }
