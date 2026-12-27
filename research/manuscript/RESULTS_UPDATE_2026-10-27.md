@@ -1,5 +1,7 @@
 # Manuscript Results Update — 27 October 2026
 
+> **Correction, 27 December 2026:** The runtime behind these results did not include the stale-target and full-queue corrections described here. With them added, P4's advantage in CF04 and CF07 does not hold. See the [corrected run](../audit_runs/20261227_corrected_runtime/README.md).
+
 **Purpose:** Insert-ready results text for the manuscript authors. This note records the corrected-branch validation and fresh K.10 rerun without silently replacing the historical frozen report. It is not itself the regenerated DOCX/PDF manuscript.
 
 ## Results: runtime regression validation

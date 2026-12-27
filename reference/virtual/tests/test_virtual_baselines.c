@@ -42,7 +42,7 @@ static void test_S08_baseline_P0_stale_ref_P4_escalates_cleanly(void) {
     OutcomeCode out_p0 = virtual_system_run(&p0);
     assert(out_p0 == OUTCOME_STALE_REF);
     assert(p0.runtime.episode.target_ref.slot_id == INVALID_SLOT);
-    assert(p0.runtime.episode_in_use == true); /* Unclosed episode in baseline */
+    assert(p0.runtime.episode_in_use == false); /* A stale target closes the episode for every policy */
 
     /* P4: Context-aware check detects non-exact association, cleanly escalates and closes episode */
     virtual_system_init(&p4, &scenario_S08, VAR_P4_INTEGRATED, 1008u);

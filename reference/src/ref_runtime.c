@@ -133,16 +133,27 @@ static void close_episode(Runtime*rt,EventState terminal_state){
     rt->episode.episode_state=EP_TERMINAL;rt->episode.active=false;rt->episode_in_use=false;rt->active_fault_episode_id=0u;
 }
 
+/* The target can no longer be recovered: end the episode and give back its
+ * quarantine slot, which only an exact association takes. */
+static OutcomeCode close_stale_episode(Runtime*rt){
+    if(rt->episode.association==ASSOC_EXACT&&rt->quarantine_count>0u)--rt->quarantine_count;
+    rt->episode.episode_state=EP_TERMINAL;rt->episode.active=false;rt->episode_in_use=false;rt->active_fault_episode_id=0u;
+    return OUTCOME_STALE_REF;
+}
+
 OutcomeCode runtime_apply_policy(Runtime*rt,const FaultInjection*fault){
     if(!rt->episode_in_use)return OUTCOME_NONE;
     PolicyDecision d=policy_decide(rt,&rt->episode);EventRef target=rt->episode.target_ref;if(d.action==ACT_NONE)return OUTCOME_NONE;
-    if(d.action==ACT_RETRY||d.action==ACT_REINIT_OR_RESET){if(!event_ref_valid(rt,target))return OUTCOME_STALE_REF;EventSlot*e=&rt->slots[target.slot_id];e->state=d.action==ACT_RETRY?ST_RETRY_PENDING:ST_QUARANTINED;uint8_t action_index=(uint8_t)(rt->episode.attempt_count+1u);trace_event(rt,e,d.action,OUTCOME_NONE);bool failed=fault_injection_triggers(fault,target,action_index);++rt->episode.attempt_count;if(failed){e->state=ST_QUARANTINED;e->verification_ok=false;++rt->episode.observation_count;trace_event(rt,e,d.action,OUTCOME_FAILURE);return OUTCOME_FAILURE;}e->verification_ok=true;e->shared_state_valid=true;return runtime_verify_and_release(rt,true);}
+    if(d.action==ACT_RETRY||d.action==ACT_REINIT_OR_RESET){if(!event_ref_valid(rt,target))return close_stale_episode(rt);
+        /* A successful recovery needs a queue entry, so wait for one before using an attempt. */
+        if(rt->queue_count>=QMAX)return OUTCOME_QUEUE_FULL;
+        EventSlot*e=&rt->slots[target.slot_id];e->state=d.action==ACT_RETRY?ST_RETRY_PENDING:ST_QUARANTINED;uint8_t action_index=(uint8_t)(rt->episode.attempt_count+1u);trace_event(rt,e,d.action,OUTCOME_NONE);bool failed=fault_injection_triggers(fault,target,action_index);++rt->episode.attempt_count;if(failed){e->state=ST_QUARANTINED;e->verification_ok=false;++rt->episode.observation_count;trace_event(rt,e,d.action,OUTCOME_FAILURE);return OUTCOME_FAILURE;}e->verification_ok=true;e->shared_state_valid=true;return runtime_verify_and_release(rt,true);}
     if(d.action==ACT_DEGRADE){close_episode(rt,ST_DISCARDED);return OUTCOME_TERMINAL_DEGRADE;}close_episode(rt,ST_ESCALATED);return OUTCOME_TERMINAL_ESCALATE;
 }
 
 OutcomeCode runtime_verify_and_release(Runtime*rt,bool verification_ok){
     if(!rt->episode_in_use)return OUTCOME_NONE;
-    EventRef target=rt->episode.target_ref;if(!event_ref_valid(rt,target))return OUTCOME_STALE_REF;EventSlot*e=&rt->slots[target.slot_id];if(!verification_ok||!e->verification_ok||!e->shared_state_valid||!dependency_allows(rt,e))return OUTCOME_FAILURE;e->state=ST_QUEUED;e->fault_associated=false;if(rt->quarantine_count>0u)--rt->quarantine_count;queue_append(rt,e->slot_id);trace_event(rt,e,ACT_NONE,OUTCOME_SUCCESS);rt->episode.episode_state=EP_TERMINAL;rt->episode.active=false;rt->episode_in_use=false;rt->active_fault_episode_id=0u;return OUTCOME_SUCCESS;
+    EventRef target=rt->episode.target_ref;if(!event_ref_valid(rt,target))return close_stale_episode(rt);if(rt->queue_count>=QMAX)return OUTCOME_QUEUE_FULL;EventSlot*e=&rt->slots[target.slot_id];if(!verification_ok||!e->verification_ok||!e->shared_state_valid||!dependency_allows(rt,e))return OUTCOME_FAILURE;e->state=ST_QUEUED;e->fault_associated=false;if(rt->quarantine_count>0u)--rt->quarantine_count;queue_append(rt,e->slot_id);trace_event(rt,e,ACT_NONE,OUTCOME_SUCCESS);rt->episode.episode_state=EP_TERMINAL;rt->episode.active=false;rt->episode_in_use=false;rt->active_fault_episode_id=0u;return OUTCOME_SUCCESS;
 }
 
 static size_t append_u32(char*buf,size_t pos,size_t cap,uint32_t value){char tmp[10];size_t n=0u;do{tmp[n++]=(char)('0'+(value%10u));value/=10u;}while(value!=0u);while(n!=0u&&pos<cap)buf[pos++]=tmp[--n];return pos;}
