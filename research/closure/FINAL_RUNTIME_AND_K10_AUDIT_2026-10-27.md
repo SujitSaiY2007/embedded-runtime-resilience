@@ -1,5 +1,7 @@
 # Final Runtime Correction and K.10 Evidence Audit — 27 October 2026
 
+> **Correction, 27 December 2026:** The runtime behind these results did not include the stale-target and full-queue corrections described here. With them added, P4's advantage in CF04 and CF07 does not hold. See the [corrected run](../audit_runs/20261227_corrected_runtime/README.md).
+
 ## Decision
 
 **The runtime correction branch passes the repository's eight-test CTest suite and the fresh K.10 campaign reports 400 matched executions with deterministic repetition groups.** The branch is ready to be merged as a code-and-documentation correction, but the locally generated raw CSV files still need to be added to the repository for full run-level reproducibility. This audit does not claim that the manuscript's binary DOCX/PDF has been regenerated.

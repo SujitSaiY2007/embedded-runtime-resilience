@@ -91,7 +91,9 @@ bool scheduler_select(Runtime *rt,EventRef*selected){
 bool fault_injection_triggers(const FaultInjection*fault,EventRef ref,uint8_t action_index){return fault!=NULL&&fault->enabled&&event_ref_equal(fault->target_ref,ref)&&fault->trigger_action_index==action_index;}
 
 OutcomeCode runtime_execute_selected(Runtime *rt,EventRef selected,const FaultInjection*fault,bool*faulted){
-    if(faulted)*faulted=false;if(!event_ref_valid(rt,selected))return OUTCOME_STALE_REF;EventSlot*e=&rt->slots[selected.slot_id];if(!ordinary_dispatch_allowed(rt,e))return OUTCOME_INVALID_DEPENDENCY;e->state=ST_EXECUTING;
+    if(faulted)*faulted=false;
+    if(!event_ref_valid(rt,selected))return OUTCOME_STALE_REF;
+    EventSlot*e=&rt->slots[selected.slot_id];if(!ordinary_dispatch_allowed(rt,e))return OUTCOME_INVALID_DEPENDENCY;e->state=ST_EXECUTING;
     if(fault_injection_triggers(fault,selected,0u)){e->state=ST_FAILED;if(faulted)*faulted=true;trace_event(rt,e,ACT_NONE,OUTCOME_FAILURE);return OUTCOME_FAILURE;}
     e->verification_ok=true;e->state=ST_COMPLETED;queue_remove(rt,e->slot_id);trace_event(rt,e,ACT_NONE,OUTCOME_SUCCESS);return OUTCOME_SUCCESS;
 }
@@ -113,11 +115,14 @@ PolicyDecision policy_decide(const Runtime*rt,const FaultContext*ctx){
     case VAR_P4_INTEGRATED:
         if(ctx->association!=ASSOC_EXACT){d.action=ACT_ESCALATE;d.terminal=true;d.reason_code=17u;}else if(ambiguity&&!ctx->degrade_safe){d.action=ACT_ESCALATE;d.terminal=true;d.reason_code=18u;}else if(!ctx->dependencies_safe||!ctx->shared_state_valid){d.action=ctx->degrade_safe?ACT_DEGRADE:ACT_ESCALATE;d.terminal=true;d.reason_code=19u;}else if(ctx->attempt_count>=3u){d.action=ctx->degrade_safe?ACT_DEGRADE:ACT_ESCALATE;d.terminal=true;d.reason_code=20u;}else if(ctx->attempt_count>=2u){d.action=ctx->reinit_safe?ACT_REINIT_OR_RESET:(ctx->degrade_safe?ACT_DEGRADE:ACT_ESCALATE);d.terminal=d.action>=ACT_DEGRADE;d.reason_code=21u;}else if(ctx->retry_safe){d.action=ACT_RETRY;d.retry_authorized=true;d.reason_code=22u;}else if(ctx->reinit_safe){d.action=ACT_REINIT_OR_RESET;d.reason_code=23u;}else if(ctx->degrade_safe){d.action=ACT_DEGRADE;d.terminal=true;d.reason_code=24u;}else{d.action=ACT_ESCALATE;d.terminal=true;d.reason_code=25u;}break;
     default:d.action=ACT_ESCALATE;d.terminal=true;d.reason_code=255u;break;}
-    if(!precision_leq(d.target_scope,ctx->association))d.target_scope=ctx->association;return d;
+    if(!precision_leq(d.target_scope,ctx->association))d.target_scope=ctx->association;
+    return d;
 }
 
 OutcomeCode runtime_start_fault(Runtime*rt,FaultClass fault,AssociationLevel assoc,EventRef target,uint16_t tx_id,Criticality criticality,bool retry_safe,bool reinit_safe,bool degrade_safe){
-    if(rt->episode_in_use)return OUTCOME_EPISODE_FULL;if(assoc==ASSOC_EXACT&&!event_ref_valid(rt,target))return OUTCOME_STALE_REF;rt->episode_in_use=true;rt->episode.active=true;
+    if(rt->episode_in_use)return OUTCOME_EPISODE_FULL;
+    if(assoc==ASSOC_EXACT&&!event_ref_valid(rt,target))return OUTCOME_STALE_REF;
+    rt->episode_in_use=true;rt->episode.active=true;
     if(rt->fault_episode_id_next==UINT32_MAX){rt->episode_in_use=false;rt->episode.active=false;return OUTCOME_EPISODE_FULL;}rt->active_fault_episode_id=++rt->fault_episode_id_next;
     rt->episode.episode_state=EP_ACTIVE;rt->episode.fault_class=fault;rt->episode.association=assoc;rt->episode.attempt_count=0u;rt->episode.criticality=criticality;rt->episode.retry_safe=retry_safe;rt->episode.reinit_safe=reinit_safe;rt->episode.degrade_safe=degrade_safe;rt->episode.dependencies_safe=true;rt->episode.shared_state_valid=true;rt->episode.target_ref=target;rt->episode.target_transaction=tx_id;rt->episode.service_id=event_ref_valid(rt,target)?rt->slots[target.slot_id].service_id:0u;rt->episode.peripheral=event_ref_valid(rt,target)?rt->slots[target.slot_id].peripheral:PERIPH_NONE;rt->episode.observation_count=1u;
     if(assoc==ASSOC_EXACT){EventSlot*e=&rt->slots[target.slot_id];if(rt->quarantine_count>=XMAX){rt->episode_in_use=false;rt->episode.active=false;rt->active_fault_episode_id=0u;return OUTCOME_QUARANTINE_FULL;}e->fault_associated=true;e->state=ST_QUARANTINED;queue_remove(rt,e->slot_id);++rt->quarantine_count;trace_event(rt,e,ACT_NONE,OUTCOME_FAILURE);}return OUTCOME_SUCCESS;
@@ -128,14 +133,27 @@ static void close_episode(Runtime*rt,EventState terminal_state){
     rt->episode.episode_state=EP_TERMINAL;rt->episode.active=false;rt->episode_in_use=false;rt->active_fault_episode_id=0u;
 }
 
+/* The target can no longer be recovered: end the episode and give back its
+ * quarantine slot, which only an exact association takes. */
+static OutcomeCode close_stale_episode(Runtime*rt){
+    if(rt->episode.association==ASSOC_EXACT&&rt->quarantine_count>0u)--rt->quarantine_count;
+    rt->episode.episode_state=EP_TERMINAL;rt->episode.active=false;rt->episode_in_use=false;rt->active_fault_episode_id=0u;
+    return OUTCOME_STALE_REF;
+}
+
 OutcomeCode runtime_apply_policy(Runtime*rt,const FaultInjection*fault){
-    if(!rt->episode_in_use)return OUTCOME_NONE;PolicyDecision d=policy_decide(rt,&rt->episode);EventRef target=rt->episode.target_ref;if(d.action==ACT_NONE)return OUTCOME_NONE;
-    if(d.action==ACT_RETRY||d.action==ACT_REINIT_OR_RESET){if(!event_ref_valid(rt,target))return OUTCOME_STALE_REF;EventSlot*e=&rt->slots[target.slot_id];e->state=d.action==ACT_RETRY?ST_RETRY_PENDING:ST_QUARANTINED;uint8_t action_index=(uint8_t)(rt->episode.attempt_count+1u);trace_event(rt,e,d.action,OUTCOME_NONE);bool failed=fault_injection_triggers(fault,target,action_index);++rt->episode.attempt_count;if(failed){e->state=ST_QUARANTINED;e->verification_ok=false;++rt->episode.observation_count;trace_event(rt,e,d.action,OUTCOME_FAILURE);return OUTCOME_FAILURE;}e->verification_ok=true;e->shared_state_valid=true;return runtime_verify_and_release(rt,true);}
+    if(!rt->episode_in_use)return OUTCOME_NONE;
+    PolicyDecision d=policy_decide(rt,&rt->episode);EventRef target=rt->episode.target_ref;if(d.action==ACT_NONE)return OUTCOME_NONE;
+    if(d.action==ACT_RETRY||d.action==ACT_REINIT_OR_RESET){if(!event_ref_valid(rt,target))return close_stale_episode(rt);
+        /* A successful recovery needs a queue entry, so wait for one before using an attempt. */
+        if(rt->queue_count>=QMAX)return OUTCOME_QUEUE_FULL;
+        EventSlot*e=&rt->slots[target.slot_id];e->state=d.action==ACT_RETRY?ST_RETRY_PENDING:ST_QUARANTINED;uint8_t action_index=(uint8_t)(rt->episode.attempt_count+1u);trace_event(rt,e,d.action,OUTCOME_NONE);bool failed=fault_injection_triggers(fault,target,action_index);++rt->episode.attempt_count;if(failed){e->state=ST_QUARANTINED;e->verification_ok=false;++rt->episode.observation_count;trace_event(rt,e,d.action,OUTCOME_FAILURE);return OUTCOME_FAILURE;}e->verification_ok=true;e->shared_state_valid=true;return runtime_verify_and_release(rt,true);}
     if(d.action==ACT_DEGRADE){close_episode(rt,ST_DISCARDED);return OUTCOME_TERMINAL_DEGRADE;}close_episode(rt,ST_ESCALATED);return OUTCOME_TERMINAL_ESCALATE;
 }
 
 OutcomeCode runtime_verify_and_release(Runtime*rt,bool verification_ok){
-    if(!rt->episode_in_use)return OUTCOME_NONE;EventRef target=rt->episode.target_ref;if(!event_ref_valid(rt,target))return OUTCOME_STALE_REF;EventSlot*e=&rt->slots[target.slot_id];if(!verification_ok||!e->verification_ok||!e->shared_state_valid||!dependency_allows(rt,e))return OUTCOME_FAILURE;e->state=ST_QUEUED;e->fault_associated=false;if(rt->quarantine_count>0u)--rt->quarantine_count;queue_append(rt,e->slot_id);trace_event(rt,e,ACT_NONE,OUTCOME_SUCCESS);rt->episode.episode_state=EP_TERMINAL;rt->episode.active=false;rt->episode_in_use=false;rt->active_fault_episode_id=0u;return OUTCOME_SUCCESS;
+    if(!rt->episode_in_use)return OUTCOME_NONE;
+    EventRef target=rt->episode.target_ref;if(!event_ref_valid(rt,target))return close_stale_episode(rt);if(rt->queue_count>=QMAX)return OUTCOME_QUEUE_FULL;EventSlot*e=&rt->slots[target.slot_id];if(!verification_ok||!e->verification_ok||!e->shared_state_valid||!dependency_allows(rt,e))return OUTCOME_FAILURE;e->state=ST_QUEUED;e->fault_associated=false;if(rt->quarantine_count>0u)--rt->quarantine_count;queue_append(rt,e->slot_id);trace_event(rt,e,ACT_NONE,OUTCOME_SUCCESS);rt->episode.episode_state=EP_TERMINAL;rt->episode.active=false;rt->episode_in_use=false;rt->active_fault_episode_id=0u;return OUTCOME_SUCCESS;
 }
 
 static size_t append_u32(char*buf,size_t pos,size_t cap,uint32_t value){char tmp[10];size_t n=0u;do{tmp[n++]=(char)('0'+(value%10u));value/=10u;}while(value!=0u);while(n!=0u&&pos<cap)buf[pos++]=tmp[--n];return pos;}

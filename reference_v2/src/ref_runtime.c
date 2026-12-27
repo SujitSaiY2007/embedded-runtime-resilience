@@ -88,7 +88,9 @@ bool scheduler_select(Runtime *rt,EventRef*selected){
 bool fault_injection_triggers(const FaultInjection*fault,EventRef ref,uint8_t action_index){return fault!=NULL&&fault->enabled&&event_ref_equal(fault->target_ref,ref)&&fault->trigger_action_index==action_index;}
 
 OutcomeCode runtime_execute_selected(Runtime *rt,EventRef selected,const FaultInjection*fault,bool*faulted){
-    if(faulted)*faulted=false;if(!event_ref_valid(rt,selected))return OUTCOME_STALE_REF;EventSlot*e=&rt->slots[selected.slot_id];if(!ordinary_dispatch_allowed(rt,e))return OUTCOME_INVALID_DEPENDENCY;e->state=ST_EXECUTING;
+    if(faulted)*faulted=false;
+    if(!event_ref_valid(rt,selected))return OUTCOME_STALE_REF;
+    EventSlot*e=&rt->slots[selected.slot_id];if(!ordinary_dispatch_allowed(rt,e))return OUTCOME_INVALID_DEPENDENCY;e->state=ST_EXECUTING;
     if(fault_injection_triggers(fault,selected,0u)){e->state=ST_FAILED;if(faulted)*faulted=true;trace_event(rt,e,ACT_NONE,OUTCOME_FAILURE);return OUTCOME_FAILURE;}
     e->verification_ok=true;e->state=ST_COMPLETED;queue_remove(rt,e->slot_id);trace_event(rt,e,ACT_NONE,OUTCOME_SUCCESS);return OUTCOME_SUCCESS;
 }
@@ -124,7 +126,9 @@ PolicyDecision policy_decide(const Runtime*rt,const FaultContext*ctx){
 uint16_t policy_backoff_delay(uint8_t attempt_index){if(attempt_index>=8u)return 256u;return (uint16_t)(1u<<attempt_index);}
 
 OutcomeCode runtime_start_fault(Runtime*rt,FaultClass fault,AssociationLevel assoc,EventRef target,uint16_t tx_id,Criticality criticality,bool retry_safe,bool reinit_safe,bool degrade_safe){
-    if(rt->episode_in_use)return OUTCOME_EPISODE_FULL;if(assoc==ASSOC_EXACT&&!event_ref_valid(rt,target))return OUTCOME_STALE_REF;rt->episode_in_use=true;rt->episode.active=true;
+    if(rt->episode_in_use)return OUTCOME_EPISODE_FULL;
+    if(assoc==ASSOC_EXACT&&!event_ref_valid(rt,target))return OUTCOME_STALE_REF;
+    rt->episode_in_use=true;rt->episode.active=true;
     if(rt->fault_episode_id_next==UINT32_MAX){rt->episode_in_use=false;rt->episode.active=false;return OUTCOME_EPISODE_FULL;}rt->active_fault_episode_id=++rt->fault_episode_id_next;
     rt->episode.episode_state=EP_ACTIVE;rt->episode.fault_class=fault;rt->episode.association=assoc;rt->episode.attempt_count=0u;rt->episode.criticality=criticality;rt->episode.retry_safe=retry_safe;rt->episode.reinit_safe=reinit_safe;rt->episode.degrade_safe=degrade_safe;rt->episode.dependencies_safe=true;rt->episode.shared_state_valid=true;rt->episode.target_ref=target;rt->episode.target_transaction=tx_id;rt->episode.service_id=event_ref_valid(rt,target)?rt->slots[target.slot_id].service_id:0u;rt->episode.peripheral=event_ref_valid(rt,target)?rt->slots[target.slot_id].peripheral:PERIPH_NONE;rt->episode.observation_count=1u;
     if(assoc==ASSOC_EXACT){EventSlot*e=&rt->slots[target.slot_id];if(rt->quarantine_count>=XMAX){rt->episode_in_use=false;rt->episode.active=false;rt->active_fault_episode_id=0u;return OUTCOME_QUARANTINE_FULL;}e->fault_associated=true;e->state=ST_QUARANTINED;queue_remove(rt,e->slot_id);++rt->quarantine_count;trace_event(rt,e,ACT_NONE,OUTCOME_FAILURE);}return OUTCOME_SUCCESS;
@@ -136,7 +140,8 @@ static void close_episode(Runtime*rt,EventState terminal_state){
 }
 
 OutcomeCode runtime_apply_policy(Runtime*rt,const FaultInjection*fault){
-    if(!rt->episode_in_use)return OUTCOME_NONE;PolicyDecision d=policy_decide(rt,&rt->episode);EventRef target=rt->episode.target_ref;if(d.action==ACT_NONE)return OUTCOME_NONE;
+    if(!rt->episode_in_use)return OUTCOME_NONE;
+    PolicyDecision d=policy_decide(rt,&rt->episode);EventRef target=rt->episode.target_ref;if(d.action==ACT_NONE)return OUTCOME_NONE;
     if(d.action==ACT_RETRY||d.action==ACT_REINIT_OR_RESET){if(!event_ref_valid(rt,target)){close_episode(rt,ST_ESCALATED);return OUTCOME_STALE_REF;}EventSlot*e=&rt->slots[target.slot_id];e->state=d.action==ACT_RETRY?ST_RETRY_PENDING:ST_QUARANTINED;uint8_t action_index=(uint8_t)(rt->episode.attempt_count+1u);uint16_t trace_before=rt->trace_count;trace_event(rt,e,d.action,OUTCOME_NONE);if(rt->variant==VAR_P6_EXP_BACKOFF_RETRY&&d.action==ACT_RETRY&&rt->trace_count>trace_before)rt->trace[rt->trace_count-1u].backoff_delay_units=policy_backoff_delay(rt->episode.attempt_count);bool failed=fault_injection_triggers(fault,target,action_index);++rt->episode.attempt_count;if(failed){
             e->state=ST_QUARANTINED;
             e->verification_ok=false;
